@@ -1,0 +1,47 @@
+{
+  "slug": "terraform-a-module-with-tests",
+  "title": "A module that refuses bad input, with tests",
+  "usesServer": false,
+  "prelude": "L=\"${LAB:-/root}\"; S=\"${STATE_DIR:-/var/lib/tfstate}\"; export TF_IN_AUTOMATION=1\nclean_plan() { (cd \"$1\" && terraform plan -input=false -lock=false -detailed-exitcode >/dev/null 2>&1); }\nplan_count() { (cd \"$1\" && terraform plan -input=false -lock=false -out=/tmp/chk.plan >/dev/null 2>&1 && terraform show -json /tmp/chk.plan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const p=JSON.parse(d);console.log((p.resource_changes||[]).filter(r=>r.change.actions.includes(process.argv[1])).length)})' \"$2\"); }\njget() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));const v=process.argv[2].split(\".\").reduce((a,k)=>a==null?a:a[k],j);console.log(v!==null&&typeof v===\"object\"?JSON.stringify(v):v)' \"$1\" \"$2\"; }\naddrs() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));for(const r of j.resources||[])for(const i of r.instances||[])console.log((r.module?r.module+\".\":\"\")+(r.mode===\"data\"?\"data.\":\"\")+r.type+\".\"+r.name+(i.index_key!==undefined?\"[\"+JSON.stringify(i.index_key)+\"]\":\"\"))' \"$1\"; }\nstamp() { node -e 'console.log(require(\"fs\").statSync(process.argv[1]).mtimeMs)' \"$1\"; }\nstrip() { node -e 'process.stdout.write(require(\"fs\").readFileSync(process.argv[1],\"utf8\").replace(/\\u001b\\[[0-9;]*m/g,\"\"))' \"$1\" 2>/dev/null; }\n",
+  "setup": "set -e\nmkdir -p \"$L/shop/modules/price-list\" && cd \"$L/shop\"\ncat > modules/price-list/main.tf <<'TF'\nvariable \"item\" {\n  type = string\n}\n\nvariable \"price\" {\n  type = number\n}\n\nresource \"local_file\" \"price\" {\n  filename = \"${path.root}/out/${var.item}.price\"\n  content  = \"${var.item} costs ${var.price} EUR\\n\"\n}\n\noutput \"file\" {\n  value = local_file.price.filename\n}\nTF\ncat > main.tf <<'TF'\nvariable \"price\" {\n  type    = number\n  default = 4\n}\n\nmodule \"bread\" {\n  source = \"./modules/price-list\"\n  item   = \"bread\"\n  price  = var.price\n}\nTF\nterraform init -input=false >/dev/null; terraform apply -input=false -auto-approve >/dev/null",
+  "steps": [
+    {
+      "id": "refuse-bad-input",
+      "goal": "The module refuses a price of zero or less, with a clear message.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "refused",
+          "label": "A plan with price -1 fails with your message",
+          "run": "cd \"$L/shop\" && out=$(terraform plan -input=false -lock=false -var price=-1 2>&1); [ $? -ne 0 ] && printf \"%s\" \"$out\" | grep -q \"price must be\"",
+          "fail": "A plan with -var price=-1 does not fail with a message that starts with \"price must be\"."
+        },
+        {
+          "id": "good-ok",
+          "label": "The default price still plans with No changes",
+          "run": "clean_plan \"$L/shop\"",
+          "fail": "The plan with the default price does not say No changes."
+        }
+      ]
+    },
+    {
+      "id": "prove-it-with-tests",
+      "goal": "terraform test passes, with one run for a good price and one for a refused price.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "tests-pass",
+          "label": "terraform test passes in the module",
+          "run": "cd \"$L/shop/modules/price-list\" && terraform init -input=false >/dev/null 2>&1 && terraform test >/tmp/tt.out 2>&1",
+          "fail": "terraform test in modules/price-list does not pass yet."
+        },
+        {
+          "id": "two-runs",
+          "label": "The test file has a good run and a refused run",
+          "run": "f=\"$L/shop/modules/price-list/tests/price.tftest.hcl\"; [ \"$(grep -c \"^run \" \"$f\")\" -ge 2 ] && grep -q \"expect_failures\" \"$f\" && grep -q \"assert\" \"$f\"",
+          "fail": "price.tftest.hcl needs at least two run blocks: one with an assert, and one with expect_failures."
+        }
+      ]
+    }
+  ]
+}

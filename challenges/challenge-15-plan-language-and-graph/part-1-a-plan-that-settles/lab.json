@@ -1,0 +1,59 @@
+{
+  "slug": "terraform-a-plan-that-settles",
+  "title": "A plan that settles, and keys that last",
+  "usesServer": false,
+  "prelude": "L=\"${LAB:-/root}\"; S=\"${STATE_DIR:-/var/lib/tfstate}\"; export TF_IN_AUTOMATION=1\nclean_plan() { (cd \"$1\" && terraform plan -input=false -lock=false -detailed-exitcode >/dev/null 2>&1); }\nplan_count() { (cd \"$1\" && terraform plan -input=false -lock=false -out=/tmp/chk.plan >/dev/null 2>&1 && terraform show -json /tmp/chk.plan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const p=JSON.parse(d);console.log((p.resource_changes||[]).filter(r=>r.change.actions.includes(process.argv[1])).length)})' \"$2\"); }\njget() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));const v=process.argv[2].split(\".\").reduce((a,k)=>a==null?a:a[k],j);console.log(v!==null&&typeof v===\"object\"?JSON.stringify(v):v)' \"$1\" \"$2\"; }\naddrs() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));for(const r of j.resources||[])for(const i of r.instances||[])console.log((r.module?r.module+\".\":\"\")+(r.mode===\"data\"?\"data.\":\"\")+r.type+\".\"+r.name+(i.index_key!==undefined?\"[\"+JSON.stringify(i.index_key)+\"]\":\"\"))' \"$1\"; }\nstamp() { node -e 'console.log(require(\"fs\").statSync(process.argv[1]).mtimeMs)' \"$1\"; }\nstrip() { node -e 'process.stdout.write(require(\"fs\").readFileSync(process.argv[1],\"utf8\").replace(/\\u001b\\[[0-9;]*m/g,\"\"))' \"$1\" 2>/dev/null; }\n",
+  "setup": "set -e\nmkdir -p \"$L/shop\" && cd \"$L/shop\"\ncat > main.tf <<'TF'\nvariable \"menus\" {\n  type    = list(string)\n  default = [\"breakfast\", \"lunch\", \"dinner\"]\n}\n\nresource \"local_file\" \"menu\" {\n  count    = length(var.menus)\n  filename = \"${path.module}/out/${var.menus[count.index]}.txt\"\n  content  = \"Menu: ${var.menus[count.index]}, built ${timestamp()}\\n\"\n}\nTF\nterraform init -input=false >/dev/null; terraform apply -input=false -auto-approve >/dev/null",
+  "steps": [
+    {
+      "id": "make-it-settle",
+      "goal": "A second plan, right after an apply, says No changes.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "no-clock",
+          "label": "main.tf no longer reads the clock",
+          "run": "! grep -q \"timestamp()\" \"$L/shop/main.tf\"",
+          "fail": "main.tf still calls timestamp(), so the text changes on every run."
+        },
+        {
+          "id": "settled",
+          "label": "The plan says No changes",
+          "run": "clean_plan \"$L/shop\"",
+          "fail": "The plan in work/shop still wants to change something. Apply once after your fix, then plan again."
+        }
+      ]
+    },
+    {
+      "id": "keys-that-last",
+      "goal": "The menus use for_each keys, and lunch is gone while breakfast and dinner stay.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "keyed",
+          "label": "The state holds menu[\"breakfast\"] and menu[\"dinner\"] only",
+          "run": "cd \"$L/shop\" && [ \"$(terraform state list | sort | tr \"\\n\" \" \")\" = \"local_file.menu[\\\"breakfast\\\"] local_file.menu[\\\"dinner\\\"] \" ]",
+          "fail": "The state does not hold exactly local_file.menu[\"breakfast\"] and local_file.menu[\"dinner\"]."
+        },
+        {
+          "id": "lunch-gone",
+          "label": "out/lunch.txt is gone, the other two files are there",
+          "run": "! test -f \"$L/shop/out/lunch.txt\" && test -f \"$L/shop/out/breakfast.txt\" && test -f \"$L/shop/out/dinner.txt\"",
+          "fail": "out/lunch.txt still exists, or breakfast.txt or dinner.txt is missing."
+        },
+        {
+          "id": "clean",
+          "label": "The plan says No changes",
+          "run": "clean_plan \"$L/shop\"",
+          "fail": "The plan in work/shop does not end with No changes yet."
+        }
+      ]
+    },
+    {
+      "id": "why-keys",
+      "goal": "Pick what count does to a later item when you remove one in the middle.",
+      "quiz": true,
+      "checks": []
+    }
+  ]
+}

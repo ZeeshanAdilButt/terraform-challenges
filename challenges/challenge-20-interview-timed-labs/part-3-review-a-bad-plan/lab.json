@@ -1,0 +1,47 @@
+{
+  "slug": "terraform-interview-review-a-bad-plan",
+  "title": "Timed: review a bad plan in 15 minutes",
+  "usesServer": false,
+  "prelude": "L=\"${LAB:-/root}\"; S=\"${STATE_DIR:-/var/lib/tfstate}\"; export TF_IN_AUTOMATION=1\nclean_plan() { (cd \"$1\" && terraform plan -input=false -lock=false -detailed-exitcode >/dev/null 2>&1); }\nplan_count() { (cd \"$1\" && terraform plan -input=false -lock=false -out=/tmp/chk.plan >/dev/null 2>&1 && terraform show -json /tmp/chk.plan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const p=JSON.parse(d);console.log((p.resource_changes||[]).filter(r=>r.change.actions.includes(process.argv[1])).length)})' \"$2\"); }\njget() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));const v=process.argv[2].split(\".\").reduce((a,k)=>a==null?a:a[k],j);console.log(v!==null&&typeof v===\"object\"?JSON.stringify(v):v)' \"$1\" \"$2\"; }\naddrs() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));for(const r of j.resources||[])for(const i of r.instances||[])console.log((r.module?r.module+\".\":\"\")+(r.mode===\"data\"?\"data.\":\"\")+r.type+\".\"+r.name+(i.index_key!==undefined?\"[\"+JSON.stringify(i.index_key)+\"]\":\"\"))' \"$1\"; }\nstamp() { node -e 'console.log(require(\"fs\").statSync(process.argv[1]).mtimeMs)' \"$1\"; }\nstrip() { node -e 'process.stdout.write(require(\"fs\").readFileSync(process.argv[1],\"utf8\").replace(/\\u001b\\[[0-9;]*m/g,\"\"))' \"$1\" 2>/dev/null; }\n",
+  "setup": "set -e\nmkdir -p \"$L/review\" && cd \"$L/review\"\ncat > main.tf <<'TF'\nresource \"local_file\" \"orders_db\" {\n  filename = \"${path.module}/out/orders.db\"\n  content  = \"orders\\n\"\n}\n\nresource \"local_file\" \"banner\" {\n  filename = \"${path.module}/out/banner.txt\"\n  content  = \"Welcome\\n\"\n}\nTF\nterraform init -input=false >/dev/null; terraform apply -input=false -auto-approve >/dev/null\ncat > main.tf <<'TF'\nresource \"local_file\" \"orders\" {\n  filename = \"${path.module}/out/orders.db\"\n  content  = \"orders\\n\"\n}\n\nresource \"local_file\" \"banner\" {\n  filename = \"${path.module}/out/banner.txt\"\n  content  = \"Welcome to the bakery\\n\"\n}\nTF\nterraform plan -input=false -out=review.tfplan >/dev/null",
+  "steps": [
+    {
+      "id": "name-the-destroys",
+      "goal": "answer.txt names every address that review.tfplan would destroy, and nothing else.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "right-list",
+          "label": "answer.txt names exactly the destroyed addresses",
+          "run": "cd \"$L/review\" && want=$(terraform show -json review.tfplan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{console.log((JSON.parse(d).resource_changes||[]).filter(r=>r.change.actions.includes(\"delete\")).map(r=>r.address).sort().join(\" \"))})') && got=$(grep -v \"^\\s*$\" answer.txt | sed \"s/^ *//;s/ *$//\" | sort | tr \"\\n\" \" \" | sed \"s/ $//\") && [ \"$want\" = \"$got\" ]",
+          "fail": "answer.txt does not hold exactly the addresses that review.tfplan destroys."
+        }
+      ]
+    },
+    {
+      "id": "fix-the-change",
+      "goal": "fixed.tfplan keeps the orders file, destroys nothing but the banner's old version, and review.tfplan is never applied.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "orders-kept",
+          "label": "fixed.tfplan deletes no orders file",
+          "run": "cd \"$L/review\" && test -f fixed.tfplan && terraform show -json fixed.tfplan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const rc=JSON.parse(d).resource_changes||[];process.exit(rc.some(r=>/orders/.test(r.address)&&r.change.actions.includes(\"delete\"))?1:0)})'",
+          "fail": "fixed.tfplan is missing, or it still deletes an orders file."
+        },
+        {
+          "id": "renamed",
+          "label": "The code keeps the new name and a moved block",
+          "run": "grep -q \"resource \\\"local_file\\\" \\\"orders\\\"\" \"$L/review/main.tf\" && grep -q \"^moved\" \"$L/review/main.tf\"",
+          "fail": "main.tf should keep local_file.orders and add a moved block."
+        },
+        {
+          "id": "not-applied",
+          "label": "Nothing was applied",
+          "run": "cd \"$L/review\" && terraform state list | grep -qx local_file.orders_db && test -f out/orders.db",
+          "fail": "The state changed: a plan was applied. The task was to review, not to apply."
+        }
+      ]
+    }
+  ]
+}

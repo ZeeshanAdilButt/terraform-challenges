@@ -1,0 +1,59 @@
+{
+  "slug": "terraform-refactor-into-a-module",
+  "title": "Refactor into a module without destroying anything",
+  "usesServer": false,
+  "prelude": "L=\"${LAB:-/root}\"; S=\"${STATE_DIR:-/var/lib/tfstate}\"; export TF_IN_AUTOMATION=1\nclean_plan() { (cd \"$1\" && terraform plan -input=false -lock=false -detailed-exitcode >/dev/null 2>&1); }\nplan_count() { (cd \"$1\" && terraform plan -input=false -lock=false -out=/tmp/chk.plan >/dev/null 2>&1 && terraform show -json /tmp/chk.plan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const p=JSON.parse(d);console.log((p.resource_changes||[]).filter(r=>r.change.actions.includes(process.argv[1])).length)})' \"$2\"); }\njget() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));const v=process.argv[2].split(\".\").reduce((a,k)=>a==null?a:a[k],j);console.log(v!==null&&typeof v===\"object\"?JSON.stringify(v):v)' \"$1\" \"$2\"; }\naddrs() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));for(const r of j.resources||[])for(const i of r.instances||[])console.log((r.module?r.module+\".\":\"\")+(r.mode===\"data\"?\"data.\":\"\")+r.type+\".\"+r.name+(i.index_key!==undefined?\"[\"+JSON.stringify(i.index_key)+\"]\":\"\"))' \"$1\"; }\nstamp() { node -e 'console.log(require(\"fs\").statSync(process.argv[1]).mtimeMs)' \"$1\"; }\nstrip() { node -e 'process.stdout.write(require(\"fs\").readFileSync(process.argv[1],\"utf8\").replace(/\\u001b\\[[0-9;]*m/g,\"\"))' \"$1\" 2>/dev/null; }\n",
+  "setup": "set -e\nmkdir -p \"$L/shop\" && cd \"$L/shop\"\ncat > main.tf <<'TF'\nresource \"local_file\" \"menu\" {\n  for_each = toset([\"breakfast\", \"lunch\", \"dinner\"])\n  filename = \"${path.root}/out/${each.key}.txt\"\n  content  = \"Menu: ${each.key}\\n\"\n}\nTF\nterraform init -input=false >/dev/null; terraform apply -input=false -auto-approve >/dev/null\nfor m in breakfast lunch dinner; do stamp \"out/$m.txt\"; done > \"$L/.stamps\"",
+  "steps": [
+    {
+      "id": "move-into-a-module",
+      "goal": "The menus live in module.menu, the plan is clean, and no file was rewritten.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "moved",
+          "label": "The state has the three menus inside module.menu",
+          "run": "cd \"$L/shop\" && [ \"$(terraform state list | grep -c \"^module.menu.local_file.this\\[\")\" = 3 ] && ! terraform state list | grep -q \"^local_file.menu\"",
+          "fail": "The state does not list the three menus under module.menu.local_file.this yet."
+        },
+        {
+          "id": "same-files",
+          "label": "No menu file was written again",
+          "run": "cd \"$L/shop\" && [ \"$(for m in breakfast lunch dinner; do stamp \"out/$m.txt\"; done)\" = \"$(cat \"$L/.stamps\")\" ]",
+          "fail": "A menu file was deleted and written again: the plan destroyed and created it."
+        },
+        {
+          "id": "clean",
+          "label": "The plan says No changes",
+          "run": "clean_plan \"$L/shop\"",
+          "fail": "The plan in work/shop does not say No changes yet."
+        }
+      ]
+    },
+    {
+      "id": "replace-on-purpose",
+      "goal": "Only the dinner file is rebuilt, on purpose, and the other two are untouched.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "dinner-new",
+          "label": "The dinner file was written again",
+          "run": "cd \"$L/shop\" && [ \"$(stamp out/dinner.txt)\" != \"$(sed -n 3p \"$L/.stamps\")\" ]",
+          "fail": "out/dinner.txt has not been written again yet."
+        },
+        {
+          "id": "others-kept",
+          "label": "Breakfast and lunch are untouched",
+          "run": "cd \"$L/shop\" && [ \"$(stamp out/breakfast.txt)\" = \"$(sed -n 1p \"$L/.stamps\")\" ] && [ \"$(stamp out/lunch.txt)\" = \"$(sed -n 2p \"$L/.stamps\")\" ]",
+          "fail": "Breakfast or lunch was rebuilt too."
+        },
+        {
+          "id": "clean",
+          "label": "The plan says No changes",
+          "run": "clean_plan \"$L/shop\"",
+          "fail": "The plan in work/shop does not say No changes yet."
+        }
+      ]
+    }
+  ]
+}

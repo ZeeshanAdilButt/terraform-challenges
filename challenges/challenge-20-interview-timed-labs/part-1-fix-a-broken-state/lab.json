@@ -1,0 +1,53 @@
+{
+  "slug": "terraform-interview-fix-a-broken-state",
+  "title": "Timed: fix a broken state in 20 minutes",
+  "usesServer": true,
+  "prelude": "L=\"${LAB:-/root}\"; S=\"${STATE_DIR:-/var/lib/tfstate}\"; export TF_IN_AUTOMATION=1\nclean_plan() { (cd \"$1\" && terraform plan -input=false -lock=false -detailed-exitcode >/dev/null 2>&1); }\nplan_count() { (cd \"$1\" && terraform plan -input=false -lock=false -out=/tmp/chk.plan >/dev/null 2>&1 && terraform show -json /tmp/chk.plan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const p=JSON.parse(d);console.log((p.resource_changes||[]).filter(r=>r.change.actions.includes(process.argv[1])).length)})' \"$2\"); }\njget() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));const v=process.argv[2].split(\".\").reduce((a,k)=>a==null?a:a[k],j);console.log(v!==null&&typeof v===\"object\"?JSON.stringify(v):v)' \"$1\" \"$2\"; }\naddrs() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));for(const r of j.resources||[])for(const i of r.instances||[])console.log((r.module?r.module+\".\":\"\")+(r.mode===\"data\"?\"data.\":\"\")+r.type+\".\"+r.name+(i.index_key!==undefined?\"[\"+JSON.stringify(i.index_key)+\"]\":\"\"))' \"$1\"; }\nstamp() { node -e 'console.log(require(\"fs\").statSync(process.argv[1]).mtimeMs)' \"$1\"; }\nstrip() { node -e 'process.stdout.write(require(\"fs\").readFileSync(process.argv[1],\"utf8\").replace(/\\u001b\\[[0-9;]*m/g,\"\"))' \"$1\" 2>/dev/null; }\n",
+  "setup": "set -e\nmkdir -p \"${STATE_DIR:-/var/lib/tfstate}\"\nif ! curl -s -o /dev/null http://127.0.0.1:8810/state/ping; then\n  nohup ${TF_STATE_SERVER:-tf-state-server} --port 8810 --dir \"${STATE_DIR:-/var/lib/tfstate}\" >\"${STATE_LOG:-/var/log/tf-state-server.log}\" 2>&1 </dev/null &\n  echo $! > \"${STATE_DIR:-/var/lib/tfstate}/server.pid\"\nfi\nfor i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:8810/state/ping && break; sleep 0.2; done\ncurl -s -o /dev/null http://127.0.0.1:8810/state/ping || { echo \"the state server on port 8810 did not start\"; exit 1; }\nmkdir -p \"$L/shop\" && cd \"$L/shop\"\nprintf 'terraform {\\n  backend \"http\" {}\\n}\\n\\nresource \"terraform_data\" \"queue\" {\\n  input = \"orders\"\\n}\\n' > main.tf\nprintf 'address = \"http://127.0.0.1:8810/state/shop\"\\nlock_address = \"http://127.0.0.1:8810/lock/shop\"\\nunlock_address = \"http://127.0.0.1:8810/lock/shop\"\\n' > backend.hcl\nterraform init -input=false -backend-config=backend.hcl >/dev/null; terraform apply -input=false -auto-approve >/dev/null\nterraform state pull > /tmp/s.json; jget /tmp/s.json resources.0.instances.0.attributes.id > \"$L/.queue-id\"; rm -f /tmp/s.json\nprintf 'terraform {\\n  backend \"http\" {}\\n}\\n\\nresource \"terraform_data\" \"jobs\" {\\n  input = \"orders\"\\n}\\n' > main.tf\nCREATED=$(date -u -d '-50 minutes' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -v-50M '+%Y-%m-%dT%H:%M:%SZ')\nprintf '{\"ID\":\"c0ffee42-1d2b-4c3a-9e8f-0a1b2c3d4e5f\",\"Operation\":\"OperationTypeApply\",\"Info\":\"\",\"Who\":\"deploy@laptop-omar\",\"Version\":\"1.17.1\",\"Created\":\"%s\",\"Path\":\"\"}' \"$CREATED\" > \"$S/shop.lock\"\nprintf 'Omar: my laptop ran out of battery in the middle of an apply, 50 minutes ago. Nothing of mine is running now.\\n' > \"$L/shop/CHAT.txt\"",
+  "steps": [
+    {
+      "id": "unlock-with-proof",
+      "goal": "The lock is gone, and unlock-note.txt says whose it was and why it was safe.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "unlocked",
+          "label": "The server holds no lock on shop",
+          "run": "! test -f \"$S/shop.lock\"",
+          "fail": "The server still holds the lock."
+        },
+        {
+          "id": "note",
+          "label": "unlock-note.txt names the lock and the reason",
+          "run": "grep -q c0ffee42 \"$L/shop/unlock-note.txt\" && grep -Eiq \"battery|omar\" \"$L/shop/unlock-note.txt\"",
+          "fail": "unlock-note.txt is missing, or it does not hold the start of the lock ID and why it was safe."
+        }
+      ]
+    },
+    {
+      "id": "move-not-rebuild",
+      "goal": "The plan is clean, and the object behind the old name was kept, not rebuilt.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "renamed",
+          "label": "The state has jobs and no queue",
+          "run": "cd \"$L/shop\" && terraform state list | grep -qx terraform_data.jobs && ! terraform state list | grep -qx terraform_data.queue",
+          "fail": "The state does not have terraform_data.jobs without terraform_data.queue yet."
+        },
+        {
+          "id": "same-id",
+          "label": "jobs has the id that queue had",
+          "run": "cd \"$L/shop\" && terraform state show -no-color terraform_data.jobs | grep -q \"$(cat \"$L/.queue-id\")\"",
+          "fail": "terraform_data.jobs has a new id, so the object was rebuilt, not moved."
+        },
+        {
+          "id": "clean",
+          "label": "The plan says No changes",
+          "run": "clean_plan \"$L/shop\"",
+          "fail": "The plan in work/shop does not say No changes yet."
+        }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,84 @@
+{
+  "slug": "terraform-old-copy-and-git",
+  "title": "Old copies, lineage and Git",
+  "usesServer": true,
+  "prelude": "L=\"${LAB:-/root}\"; S=\"${STATE_DIR:-/var/lib/tfstate}\"; export TF_IN_AUTOMATION=1\nclean_plan() { (cd \"$1\" && terraform plan -input=false -lock=false -detailed-exitcode >/dev/null 2>&1); }\nplan_count() { (cd \"$1\" && terraform plan -input=false -lock=false -out=/tmp/chk.plan >/dev/null 2>&1 && terraform show -json /tmp/chk.plan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const p=JSON.parse(d);console.log((p.resource_changes||[]).filter(r=>r.change.actions.includes(process.argv[1])).length)})' \"$2\"); }\njget() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));const v=process.argv[2].split(\".\").reduce((a,k)=>a==null?a:a[k],j);console.log(v!==null&&typeof v===\"object\"?JSON.stringify(v):v)' \"$1\" \"$2\"; }\naddrs() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));for(const r of j.resources||[])for(const i of r.instances||[])console.log((r.module?r.module+\".\":\"\")+(r.mode===\"data\"?\"data.\":\"\")+r.type+\".\"+r.name+(i.index_key!==undefined?\"[\"+JSON.stringify(i.index_key)+\"]\":\"\"))' \"$1\"; }\nstamp() { node -e 'console.log(require(\"fs\").statSync(process.argv[1]).mtimeMs)' \"$1\"; }\nstrip() { node -e 'process.stdout.write(require(\"fs\").readFileSync(process.argv[1],\"utf8\").replace(/\\u001b\\[[0-9;]*m/g,\"\"))' \"$1\" 2>/dev/null; }\n",
+  "setup": "set -e\nmkdir -p \"${STATE_DIR:-/var/lib/tfstate}\"\nif ! curl -s -o /dev/null http://127.0.0.1:8810/state/ping; then\n  nohup ${TF_STATE_SERVER:-tf-state-server} --port 8810 --dir \"${STATE_DIR:-/var/lib/tfstate}\" >\"${STATE_LOG:-/var/log/tf-state-server.log}\" 2>&1 </dev/null &\n  echo $! > \"${STATE_DIR:-/var/lib/tfstate}/server.pid\"\nfi\nfor i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:8810/state/ping && break; sleep 0.2; done\ncurl -s -o /dev/null http://127.0.0.1:8810/state/ping || { echo \"the state server on port 8810 did not start\"; exit 1; }\nmkdir -p \"$L/shop\" \"$L/ci-artifacts\" \"$L/backups\" && cd \"$L/shop\"\ncat > main.tf <<'TF'\nterraform {\n  backend \"http\" {}\n}\n\nresource \"terraform_data\" \"web\" {\n  input = \"v1\"\n}\nTF\nprintf 'address = \"http://127.0.0.1:8810/state/shop\"\\nlock_address = \"http://127.0.0.1:8810/lock/shop\"\\nunlock_address = \"http://127.0.0.1:8810/lock/shop\"\\n' > backend.hcl\nterraform init -input=false -backend-config=backend.hcl >/dev/null\nterraform apply -input=false -auto-approve >/dev/null\nterraform state pull > \"$L/ci-artifacts/old-laptop.tfstate\"\nprintf '\\nresource \"terraform_data\" \"cache\" {\\n  input = \"v1\"\\n}\\n' >> main.tf\nterraform apply -input=false -auto-approve >/dev/null\n# the pipeline applied the release record, then could not write the state back: it left errored.tfstate\nrm -rf /tmp/ci && mkdir -p /tmp/ci && cd /tmp/ci\nterraform -chdir=\"$L/shop\" state pull > terraform.tfstate\nprintf 'resource \"terraform_data\" \"web\" {\\n  input = \"v1\"\\n}\\nresource \"terraform_data\" \"cache\" {\\n  input = \"v1\"\\n}\\nresource \"terraform_data\" \"release\" {\\n  input = \"v1\"\\n}\\n' > main.tf\nterraform init -input=false >/dev/null; terraform apply -input=false -auto-approve >/dev/null\ncp terraform.tfstate \"$L/ci-artifacts/errored.tfstate\"\nrm -rf /tmp/other && mkdir -p /tmp/other && cd /tmp/other\nprintf 'resource \"terraform_data\" \"web\" {\\n  input = \"v1\"\\n}\\n' > main.tf\nterraform init -input=false >/dev/null; terraform apply -input=false -auto-approve >/dev/null\ncp terraform.tfstate \"$L/ci-artifacts/other-stack.tfstate\"\nrm -rf /tmp/ci /tmp/other\nprintf '\\nresource \"terraform_data\" \"release\" {\\n  input = \"v1\"\\n}\\n' >> \"$L/shop/main.tf\"\n# an old stack whose state was committed to Git\nmkdir -p \"$L/legacy\" && cd \"$L/legacy\"\nprintf 'resource \"local_file\" \"banner\" {\\n  filename = \"${path.module}/out/banner.txt\"\\n  content  = \"hello\\\\n\"\\n}\\n' > main.tf\nterraform init -input=false >/dev/null; terraform apply -input=false -auto-approve >/dev/null\ngit init -q . && git add -A && git commit -q -m \"first version, with everything\"",
+  "steps": [
+    {
+      "id": "copy-first",
+      "goal": "A copy of the state on the server is saved before you change anything.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "copy-saved",
+          "label": "before.tfstate exists and is a state of the same lineage",
+          "run": "test -s \"$L/backups/before.tfstate\" && [ \"$(jget \"$L/backups/before.tfstate\" lineage)\" = \"$(jget \"$S/shop.json\" lineage)\" ]",
+          "fail": "work/backups/before.tfstate is missing, or it is not a copy of the state on the server."
+        },
+        {
+          "id": "copy-complete",
+          "label": "The copy lists web and cache",
+          "run": "addrs \"$L/backups/before.tfstate\" | grep -qx terraform_data.web && addrs \"$L/backups/before.tfstate\" | grep -qx terraform_data.cache",
+          "fail": "The copy does not list terraform_data.web and terraform_data.cache."
+        }
+      ]
+    },
+    {
+      "id": "push-the-right-copy",
+      "goal": "The server holds the pipeline's last state, pushed without -force, and the plan is clean.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "same-lineage",
+          "label": "The server state kept its lineage",
+          "run": "[ \"$(jget \"$S/shop.json\" lineage)\" = \"$(jget \"$L/backups/before.tfstate\" lineage)\" ]",
+          "fail": "The state on the server has a new lineage: it was overwritten with a copy of another state."
+        },
+        {
+          "id": "release-back",
+          "label": "The server state lists web, cache and release",
+          "run": "for a in web cache release; do addrs \"$S/shop.json\" | grep -qx \"terraform_data.$a\" || exit 1; done",
+          "fail": "The state on the server does not list terraform_data.web, cache and release yet."
+        },
+        {
+          "id": "clean",
+          "label": "The plan in work/shop says No changes",
+          "run": "clean_plan \"$L/shop\"",
+          "fail": "The plan in work/shop does not end with No changes yet."
+        }
+      ]
+    },
+    {
+      "id": "state-out-of-git",
+      "goal": "The old stack in work/legacy no longer has state or .terraform in Git.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "untracked",
+          "label": "No state file or .terraform path is tracked",
+          "run": "! git -C \"$L/legacy\" ls-files | grep -E \"tfstate|^\\.terraform/\"",
+          "fail": "Git still tracks a state file or something under .terraform."
+        },
+        {
+          "id": "ignored",
+          "label": ".gitignore ignores state, backups and .terraform",
+          "run": "cd \"$L/legacy\" && git check-ignore -q terraform.tfstate && git check-ignore -q terraform.tfstate.backup && git check-ignore -q .terraform/x",
+          "fail": ".gitignore does not yet ignore terraform.tfstate, terraform.tfstate.backup and .terraform."
+        },
+        {
+          "id": "kept",
+          "label": "The state is still on disk and the lock file is tracked",
+          "run": "test -s \"$L/legacy/terraform.tfstate\" && git -C \"$L/legacy\" ls-files | grep -qx .terraform.lock.hcl",
+          "fail": "terraform.tfstate is gone from disk, or .terraform.lock.hcl is no longer tracked."
+        },
+        {
+          "id": "committed",
+          "label": "Everything is committed",
+          "run": "[ -z \"$(git -C \"$L/legacy\" status --porcelain)\" ]",
+          "fail": "git status in work/legacy is not clean. Commit your changes."
+        }
+      ]
+    }
+  ]
+}

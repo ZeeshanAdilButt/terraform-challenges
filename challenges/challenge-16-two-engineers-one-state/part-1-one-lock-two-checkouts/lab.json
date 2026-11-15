@@ -1,0 +1,59 @@
+{
+  "slug": "terraform-two-engineers-one-lock",
+  "title": "Two engineers, one lock",
+  "usesServer": true,
+  "prelude": "L=\"${LAB:-/root}\"; S=\"${STATE_DIR:-/var/lib/tfstate}\"; export TF_IN_AUTOMATION=1\nclean_plan() { (cd \"$1\" && terraform plan -input=false -lock=false -detailed-exitcode >/dev/null 2>&1); }\nplan_count() { (cd \"$1\" && terraform plan -input=false -lock=false -out=/tmp/chk.plan >/dev/null 2>&1 && terraform show -json /tmp/chk.plan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const p=JSON.parse(d);console.log((p.resource_changes||[]).filter(r=>r.change.actions.includes(process.argv[1])).length)})' \"$2\"); }\njget() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));const v=process.argv[2].split(\".\").reduce((a,k)=>a==null?a:a[k],j);console.log(v!==null&&typeof v===\"object\"?JSON.stringify(v):v)' \"$1\" \"$2\"; }\naddrs() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));for(const r of j.resources||[])for(const i of r.instances||[])console.log((r.module?r.module+\".\":\"\")+(r.mode===\"data\"?\"data.\":\"\")+r.type+\".\"+r.name+(i.index_key!==undefined?\"[\"+JSON.stringify(i.index_key)+\"]\":\"\"))' \"$1\"; }\nstamp() { node -e 'console.log(require(\"fs\").statSync(process.argv[1]).mtimeMs)' \"$1\"; }\nstrip() { node -e 'process.stdout.write(require(\"fs\").readFileSync(process.argv[1],\"utf8\").replace(/\\u001b\\[[0-9;]*m/g,\"\"))' \"$1\" 2>/dev/null; }\n",
+  "setup": "set -e\nmkdir -p \"${STATE_DIR:-/var/lib/tfstate}\"\nif ! curl -s -o /dev/null http://127.0.0.1:8810/state/ping; then\n  nohup ${TF_STATE_SERVER:-tf-state-server} --port 8810 --dir \"${STATE_DIR:-/var/lib/tfstate}\" >\"${STATE_LOG:-/var/log/tf-state-server.log}\" 2>&1 </dev/null &\n  echo $! > \"${STATE_DIR:-/var/lib/tfstate}/server.pid\"\nfi\nfor i in $(seq 1 50); do curl -s -o /dev/null http://127.0.0.1:8810/state/ping && break; sleep 0.2; done\ncurl -s -o /dev/null http://127.0.0.1:8810/state/ping || { echo \"the state server on port 8810 did not start\"; exit 1; }\nfor who in alice bob; do\n  mkdir -p \"$L/$who\" && cd \"$L/$who\"\n  cat > main.tf <<'TF'\nterraform {\n  backend \"http\" {}\n}\n\nresource \"terraform_data\" \"release\" {\n  input = \"v1\"\n}\nTF\n  printf 'address = \"http://127.0.0.1:8810/state/shop\"\\n' > backend.hcl\n  terraform init -input=false -backend-config=backend.hcl >/dev/null\ndone\ncd \"$L/alice\" && terraform apply -input=false -auto-approve >/dev/null\nCREATED=$(date -u -d '-3 hours' '+%Y-%m-%dT%H:%M:%SZ' 2>/dev/null || date -u -v-3H '+%Y-%m-%dT%H:%M:%SZ')\nprintf '{\"ID\":\"7d1e5c2a-9b40-4f6e-a3c8-5e2f0b9d4a17\",\"Operation\":\"OperationTypeApply\",\"Info\":\"\",\"Who\":\"ci-runner@build-311\",\"Version\":\"1.17.1\",\"Created\":\"%s\",\"Path\":\"\"}' \"$CREATED\" > \"$S/shop.lock\"",
+  "steps": [
+    {
+      "id": "turn-on-the-lock",
+      "goal": "Both checkouts take a lock on the shared state before they write.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "alice-locks",
+          "label": "Alice's folder stores a lock address on /lock/shop",
+          "run": "jget \"$L/alice/.terraform/terraform.tfstate\" backend.config.lock_address | grep -q \"/lock/shop$\" && jget \"$L/alice/.terraform/terraform.tfstate\" backend.config.unlock_address | grep -q \"/lock/shop$\"",
+          "fail": "Alice's folder has no stored lock address and unlock address on /lock/shop yet."
+        },
+        {
+          "id": "bob-locks",
+          "label": "Bob's folder stores a lock address on /lock/shop",
+          "run": "jget \"$L/bob/.terraform/terraform.tfstate\" backend.config.lock_address | grep -q \"/lock/shop$\" && jget \"$L/bob/.terraform/terraform.tfstate\" backend.config.unlock_address | grep -q \"/lock/shop$\"",
+          "fail": "Bob's folder has no stored lock address and unlock address on /lock/shop yet."
+        }
+      ]
+    },
+    {
+      "id": "clear-the-stale-lock",
+      "goal": "The lock left by the crashed pipeline job is gone, and a note says whose it was.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "lock-gone",
+          "label": "The server holds no lock on shop",
+          "run": "! test -f \"$S/shop.lock\"",
+          "fail": "The server still holds a lock on the state shop."
+        },
+        {
+          "id": "note-written",
+          "label": "unlock-note.txt names the lock ID and the job",
+          "run": "grep -q 7d1e5c2a \"$L/bob/unlock-note.txt\" && grep -q \"ci-runner@build-311\" \"$L/bob/unlock-note.txt\"",
+          "fail": "unlock-note.txt is missing, or it does not hold the first 8 characters of the ID and the Who value."
+        },
+        {
+          "id": "plan-works",
+          "label": "A plan in work/bob says No changes",
+          "run": "clean_plan \"$L/bob\"",
+          "fail": "A plan in work/bob does not end with No changes yet."
+        }
+      ]
+    },
+    {
+      "id": "wait-or-unlock",
+      "goal": "Pick what to do with a lock that a live run holds.",
+      "quiz": true,
+      "checks": []
+    }
+  ]
+}

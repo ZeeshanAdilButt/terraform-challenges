@@ -1,0 +1,53 @@
+{
+  "slug": "terraform-drift-console-fix",
+  "title": "A console fix meets the next apply",
+  "usesServer": false,
+  "prelude": "L=\"${LAB:-/root}\"; S=\"${STATE_DIR:-/var/lib/tfstate}\"; export TF_IN_AUTOMATION=1\nclean_plan() { (cd \"$1\" && terraform plan -input=false -lock=false -detailed-exitcode >/dev/null 2>&1); }\nplan_count() { (cd \"$1\" && terraform plan -input=false -lock=false -out=/tmp/chk.plan >/dev/null 2>&1 && terraform show -json /tmp/chk.plan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const p=JSON.parse(d);console.log((p.resource_changes||[]).filter(r=>r.change.actions.includes(process.argv[1])).length)})' \"$2\"); }\njget() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));const v=process.argv[2].split(\".\").reduce((a,k)=>a==null?a:a[k],j);console.log(v!==null&&typeof v===\"object\"?JSON.stringify(v):v)' \"$1\" \"$2\"; }\naddrs() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));for(const r of j.resources||[])for(const i of r.instances||[])console.log((r.module?r.module+\".\":\"\")+(r.mode===\"data\"?\"data.\":\"\")+r.type+\".\"+r.name+(i.index_key!==undefined?\"[\"+JSON.stringify(i.index_key)+\"]\":\"\"))' \"$1\"; }\nstamp() { node -e 'console.log(require(\"fs\").statSync(process.argv[1]).mtimeMs)' \"$1\"; }\nstrip() { node -e 'process.stdout.write(require(\"fs\").readFileSync(process.argv[1],\"utf8\").replace(/\\u001b\\[[0-9;]*m/g,\"\"))' \"$1\" 2>/dev/null; }\n",
+  "setup": "set -e\nmkdir -p \"$L/shop\" && cd \"$L/shop\"\ncat > main.tf <<'TF'\nresource \"local_file\" \"settings\" {\n  filename = \"${path.module}/out/settings.conf\"\n  content  = \"timeout = 30\\n\"\n}\nTF\nterraform init -input=false >/dev/null; terraform apply -input=false -auto-approve >/dev/null\nprintf 'timeout = 60\\n' > out/settings.conf",
+  "steps": [
+    {
+      "id": "see-the-drift",
+      "goal": "A refresh-only report of the drift is saved, and the file still says 60.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "report",
+          "label": "drift.txt holds a refresh-only report of the change",
+          "run": "strip \"$L/shop/drift.txt\" | grep -q \"changed outside of Terraform\"",
+          "fail": "drift.txt is missing, or it does not say that objects changed outside of Terraform."
+        },
+        {
+          "id": "fix-kept",
+          "label": "The file still says timeout = 60",
+          "run": "grep -qx \"timeout = 60\" \"$L/shop/out/settings.conf\"",
+          "fail": "out/settings.conf no longer says timeout = 60."
+        }
+      ]
+    },
+    {
+      "id": "keep-the-fix",
+      "goal": "The code says 60, the file says 60, and the plan is clean.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "code",
+          "label": "main.tf says timeout = 60",
+          "run": "grep -q \"timeout = 60\" \"$L/shop/main.tf\"",
+          "fail": "main.tf does not say timeout = 60 yet."
+        },
+        {
+          "id": "world",
+          "label": "The file says timeout = 60",
+          "run": "grep -qx \"timeout = 60\" \"$L/shop/out/settings.conf\"",
+          "fail": "out/settings.conf does not say timeout = 60."
+        },
+        {
+          "id": "clean",
+          "label": "The plan says No changes",
+          "run": "clean_plan \"$L/shop\"",
+          "fail": "The plan in work/shop does not end with No changes yet."
+        }
+      ]
+    }
+  ]
+}

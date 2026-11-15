@@ -1,0 +1,28 @@
+{
+  "slug": "terraform-import-at-scale",
+  "title": "Adopt many objects with one import block",
+  "usesServer": false,
+  "prelude": "L=\"${LAB:-/root}\"; S=\"${STATE_DIR:-/var/lib/tfstate}\"; export TF_IN_AUTOMATION=1\nclean_plan() { (cd \"$1\" && terraform plan -input=false -lock=false -detailed-exitcode >/dev/null 2>&1); }\nplan_count() { (cd \"$1\" && terraform plan -input=false -lock=false -out=/tmp/chk.plan >/dev/null 2>&1 && terraform show -json /tmp/chk.plan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const p=JSON.parse(d);console.log((p.resource_changes||[]).filter(r=>r.change.actions.includes(process.argv[1])).length)})' \"$2\"); }\njget() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));const v=process.argv[2].split(\".\").reduce((a,k)=>a==null?a:a[k],j);console.log(v!==null&&typeof v===\"object\"?JSON.stringify(v):v)' \"$1\" \"$2\"; }\naddrs() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));for(const r of j.resources||[])for(const i of r.instances||[])console.log((r.module?r.module+\".\":\"\")+(r.mode===\"data\"?\"data.\":\"\")+r.type+\".\"+r.name+(i.index_key!==undefined?\"[\"+JSON.stringify(i.index_key)+\"]\":\"\"))' \"$1\"; }\nstamp() { node -e 'console.log(require(\"fs\").statSync(process.argv[1]).mtimeMs)' \"$1\"; }\nstrip() { node -e 'process.stdout.write(require(\"fs\").readFileSync(process.argv[1],\"utf8\").replace(/\\u001b\\[[0-9;]*m/g,\"\"))' \"$1\" 2>/dev/null; }\n",
+  "setup": "set -e\nmkdir -p \"$L/shop\" && cd \"$L/shop\"\ncat > main.tf <<'TF'\nlocals {\n  customers = {\n    bakery = \"0f8fad5b-d9cb-469f-a165-70867728950e\"\n    cafe   = \"7c9e6679-7425-40de-944b-e07fc1f90ae7\"\n    deli   = \"16fd2706-8baf-433b-82eb-8c7fada847da\"\n  }\n}\n\nresource \"random_uuid\" \"customer\" {\n  for_each = local.customers\n}\nTF\nterraform init -input=false >/dev/null",
+  "steps": [
+    {
+      "id": "import-them-all",
+      "goal": "The state holds all three customer ids with their existing values, and nothing new was created.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "kept-values",
+          "label": "The state holds the three existing ids",
+          "run": "cd \"$L/shop\" && terraform show -json | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const want={bakery:\"0f8fad5b-d9cb-469f-a165-70867728950e\",cafe:\"7c9e6679-7425-40de-944b-e07fc1f90ae7\",deli:\"16fd2706-8baf-433b-82eb-8c7fada847da\"};const rs=(JSON.parse(d).values||{}).root_module?.resources||[];const ok=Object.entries(want).every(([k,v])=>rs.some(r=>r.address===`random_uuid.customer[\"${k}\"]`&&r.values.result===v));process.exit(ok&&rs.length===3?0:1)})'",
+          "fail": "The state does not hold exactly the three customer ids with the values from local.customers."
+        },
+        {
+          "id": "clean",
+          "label": "The plan says No changes",
+          "run": "clean_plan \"$L/shop\"",
+          "fail": "The plan in work/shop does not say No changes yet."
+        }
+      ]
+    }
+  ]
+}

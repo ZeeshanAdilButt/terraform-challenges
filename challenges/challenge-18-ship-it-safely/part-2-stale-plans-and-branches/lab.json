@@ -1,0 +1,59 @@
+{
+  "slug": "terraform-stale-plans-and-branches",
+  "title": "A stale plan and a branch behind main",
+  "usesServer": false,
+  "prelude": "L=\"${LAB:-/root}\"; S=\"${STATE_DIR:-/var/lib/tfstate}\"; export TF_IN_AUTOMATION=1\nclean_plan() { (cd \"$1\" && terraform plan -input=false -lock=false -detailed-exitcode >/dev/null 2>&1); }\nplan_count() { (cd \"$1\" && terraform plan -input=false -lock=false -out=/tmp/chk.plan >/dev/null 2>&1 && terraform show -json /tmp/chk.plan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const p=JSON.parse(d);console.log((p.resource_changes||[]).filter(r=>r.change.actions.includes(process.argv[1])).length)})' \"$2\"); }\njget() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));const v=process.argv[2].split(\".\").reduce((a,k)=>a==null?a:a[k],j);console.log(v!==null&&typeof v===\"object\"?JSON.stringify(v):v)' \"$1\" \"$2\"; }\naddrs() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));for(const r of j.resources||[])for(const i of r.instances||[])console.log((r.module?r.module+\".\":\"\")+(r.mode===\"data\"?\"data.\":\"\")+r.type+\".\"+r.name+(i.index_key!==undefined?\"[\"+JSON.stringify(i.index_key)+\"]\":\"\"))' \"$1\"; }\nstamp() { node -e 'console.log(require(\"fs\").statSync(process.argv[1]).mtimeMs)' \"$1\"; }\nstrip() { node -e 'process.stdout.write(require(\"fs\").readFileSync(process.argv[1],\"utf8\").replace(/\\u001b\\[[0-9;]*m/g,\"\"))' \"$1\" 2>/dev/null; }\n",
+  "setup": "set -e\nmkdir -p \"$L/repo\" && cd \"$L/repo\"\ngit init -q .\nprintf '*.tfstate\\n*.tfstate.*\\n.terraform/\\n*.tfplan\\n' > .gitignore\ncat > web.tf <<'TF'\nvariable \"web_version\" {\n  type    = string\n  default = \"v1\"\n}\n\nresource \"terraform_data\" \"web\" {\n  input = var.web_version\n}\nTF\ngit add -A && git commit -q -m \"web\"\nterraform init -input=false >/dev/null; terraform apply -input=false -auto-approve >/dev/null\ngit switch -q -c omar\nprintf 'resource \"terraform_data\" \"queue\" {\\n  input = \"v1\"\\n}\\n' > queue.tf\ngit add -A && git commit -q -m \"queue\"\ngit switch -q main\nprintf 'resource \"terraform_data\" \"cache\" {\\n  input = \"v1\"\\n}\\n' > cache.tf\ngit add -A && git commit -q -m \"cache\"\nterraform plan -input=false -out=cache.tfplan >/dev/null\nterraform apply -input=false -auto-approve -target=terraform_data.web -var web_version=v2 >/dev/null 2>&1",
+  "steps": [
+    {
+      "id": "stale-plan",
+      "goal": "The cache exists, web stays at v2, the code says v2, and the plan is clean.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "cache",
+          "label": "The state has the cache",
+          "run": "cd \"$L/repo\" && terraform state list | grep -qx terraform_data.cache",
+          "fail": "The state in work/repo has no terraform_data.cache yet."
+        },
+        {
+          "id": "web-v2",
+          "label": "web is v2 in the state and the code",
+          "run": "cd \"$L/repo\" && terraform show -json | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const r=JSON.parse(d).values.root_module.resources.find(x=>x.address===\"terraform_data.web\");process.exit(r&&r.values.input===\"v2\"?0:1)})' && grep -q '\"v2\"' web.tf",
+          "fail": "terraform_data.web is not v2 in the state, or web.tf does not default to v2."
+        },
+        {
+          "id": "clean",
+          "label": "The plan says No changes",
+          "run": "clean_plan \"$L/repo\"",
+          "fail": "The plan in work/repo does not say No changes yet."
+        }
+      ]
+    },
+    {
+      "id": "branch-behind-main",
+      "goal": "Omar's branch is up to date with main, and its saved plan destroys nothing.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "up-to-date",
+          "label": "omar contains every commit of main",
+          "run": "git -C \"$L/repo\" merge-base --is-ancestor main omar",
+          "fail": "The branch omar does not contain every commit of main yet."
+        },
+        {
+          "id": "no-destroy",
+          "label": "omar.tfplan creates the queue and destroys nothing",
+          "run": "cd \"$L/repo\" && test -f omar.tfplan && terraform show -json omar.tfplan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const rc=JSON.parse(d).resource_changes||[];const del=rc.filter(r=>r.change.actions.includes(\"delete\")).length;const q=rc.some(r=>r.address===\"terraform_data.queue\"&&r.change.actions.includes(\"create\"));process.exit(del===0&&q?0:1)})'",
+          "fail": "omar.tfplan is missing, destroys something, or does not create terraform_data.queue."
+        },
+        {
+          "id": "back-on-main",
+          "label": "main is checked out again",
+          "run": "[ \"$(git -C \"$L/repo\" branch --show-current)\" = \"main\" ]",
+          "fail": "Switch back to main when you are done."
+        }
+      ]
+    }
+  ]
+}

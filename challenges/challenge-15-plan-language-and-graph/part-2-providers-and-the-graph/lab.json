@@ -1,0 +1,66 @@
+{
+  "slug": "terraform-providers-and-the-graph",
+  "title": "A provider pin, a dependency and a data source",
+  "usesServer": false,
+  "prelude": "L=\"${LAB:-/root}\"; S=\"${STATE_DIR:-/var/lib/tfstate}\"; export TF_IN_AUTOMATION=1\nclean_plan() { (cd \"$1\" && terraform plan -input=false -lock=false -detailed-exitcode >/dev/null 2>&1); }\nplan_count() { (cd \"$1\" && terraform plan -input=false -lock=false -out=/tmp/chk.plan >/dev/null 2>&1 && terraform show -json /tmp/chk.plan | node -e 'let d=\"\";process.stdin.on(\"data\",c=>d+=c).on(\"end\",()=>{const p=JSON.parse(d);console.log((p.resource_changes||[]).filter(r=>r.change.actions.includes(process.argv[1])).length)})' \"$2\"); }\njget() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));const v=process.argv[2].split(\".\").reduce((a,k)=>a==null?a:a[k],j);console.log(v!==null&&typeof v===\"object\"?JSON.stringify(v):v)' \"$1\" \"$2\"; }\naddrs() { node -e 'const j=JSON.parse(require(\"fs\").readFileSync(process.argv[1],\"utf8\"));for(const r of j.resources||[])for(const i of r.instances||[])console.log((r.module?r.module+\".\":\"\")+(r.mode===\"data\"?\"data.\":\"\")+r.type+\".\"+r.name+(i.index_key!==undefined?\"[\"+JSON.stringify(i.index_key)+\"]\":\"\"))' \"$1\"; }\nstamp() { node -e 'console.log(require(\"fs\").statSync(process.argv[1]).mtimeMs)' \"$1\"; }\nstrip() { node -e 'process.stdout.write(require(\"fs\").readFileSync(process.argv[1],\"utf8\").replace(/\\u001b\\[[0-9;]*m/g,\"\"))' \"$1\" 2>/dev/null; }\n",
+  "setup": "set -e\nmkdir -p \"$L/graph/team\" && cd \"$L/graph\"\nprintf 'owner = Team Bakery\\n' > team/owner.txt\ncat > main.tf <<'TF'\nterraform {\n  required_providers {\n    local = {\n      source  = \"hashicorp/local\"\n      version = \"~> 3.0\"\n    }\n  }\n}\n\nresource \"local_file\" \"config\" {\n  filename = \"${path.module}/out/config.txt\"\n  content  = \"port = 8080\\n\"\n}\n\nresource \"local_file\" \"index\" {\n  filename = \"${path.module}/out/index.txt\"\n  content  = \"config is at out/config.txt\\n\"\n}\nTF",
+  "steps": [
+    {
+      "id": "pin-a-real-version",
+      "goal": "terraform init works, and the lock file records the local provider 2.9.1.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "locked",
+          "label": "The lock file records hashicorp/local 2.9.1",
+          "run": "grep -A2 \"registry.terraform.io/hashicorp/local\" \"$L/graph/.terraform.lock.hcl\" | grep -q \"2.9.1\"",
+          "fail": ".terraform.lock.hcl does not record version 2.9.1 of hashicorp/local yet."
+        },
+        {
+          "id": "no-three",
+          "label": "main.tf no longer asks for 3.x",
+          "run": "! grep -q \"~> 3\" \"$L/graph/main.tf\"",
+          "fail": "main.tf still asks for ~> 3.0, which this machine cannot install."
+        }
+      ]
+    },
+    {
+      "id": "make-an-order",
+      "goal": "index.txt is written after config.txt, because the code says it needs config's path.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "edge",
+          "label": "The graph has an edge from index to config",
+          "run": "cd \"$L/graph\" && terraform graph 2>/dev/null | grep -E \"local_file\\.index.*->.*local_file\\.config\" >/dev/null",
+          "fail": "terraform graph shows no edge from local_file.index to local_file.config yet."
+        },
+        {
+          "id": "files",
+          "label": "Both files exist and the plan is clean",
+          "run": "test -f \"$L/graph/out/config.txt\" && test -f \"$L/graph/out/index.txt\" && clean_plan \"$L/graph\"",
+          "fail": "A file is missing, or the plan in work/graph does not say No changes. Apply, then plan."
+        }
+      ]
+    },
+    {
+      "id": "read-outside-data",
+      "goal": "An output called owner shows the text of team/owner.txt, read with a data source.",
+      "quiz": false,
+      "checks": [
+        {
+          "id": "output",
+          "label": "The output owner holds the text of owner.txt",
+          "run": "cd \"$L/graph\" && terraform output -raw owner 2>/dev/null | grep -q \"owner = Team Bakery\"",
+          "fail": "There is no output named owner with the text of team/owner.txt yet. Did you apply?"
+        },
+        {
+          "id": "read-only",
+          "label": "owner.txt is unchanged and comes from a data block",
+          "run": "grep -qx \"owner = Team Bakery\" \"$L/graph/team/owner.txt\" && grep -q \"data \\\"local_file\\\"\" \"$L/graph/main.tf\"",
+          "fail": "team/owner.txt changed, or main.tf has no data \"local_file\" block."
+        }
+      ]
+    }
+  ]
+}

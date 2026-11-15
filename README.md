@@ -49,6 +49,25 @@ facts.json     numbers your scripts measured (created when you run a part)
 
 Each part is small: about 30 to 90 minutes.
 
+## Lab challenges (15 to 20)
+
+Challenges 15 to 19 are the lab modules of the course, and challenge 20 is its timed interview labs. Each part is also a shell lab in the Edorax desktop app, with the same tasks and the same checks. They work differently from challenges 0 to 14: a part is a `README.md`, a `lab.json` with its setup and checks, and a `test.mjs`, and it runs bash scripts with your own Terraform 1.17 or newer (Linux, WSL2, macOS or a Codespace; the docker mode does not apply).
+
+```bash
+node toolkit/shell-lab.mjs setup challenges/challenge-16-two-engineers-one-state/part-1-one-lock-two-checkouts
+node --test challenges/challenge-16-two-engineers-one-state/part-1-one-lock-two-checkouts/test.mjs
+node toolkit/shell-lab.mjs stop challenges/challenge-16-two-engineers-one-state/part-1-one-lock-two-checkouts
+```
+
+| Challenge | Course module |
+|---|---|
+| 15: plan, language and graph | 4 |
+| 16: two engineers, one state | 7 |
+| 17: a module you can trust | 11 |
+| 18: ship it safely | 14 |
+| 19: refactor without destroying anything | 17 |
+| 20: interview timed labs | 19 |
+
 ## Run one part
 
 Every README has a table of exact commands. The pattern is always the same:

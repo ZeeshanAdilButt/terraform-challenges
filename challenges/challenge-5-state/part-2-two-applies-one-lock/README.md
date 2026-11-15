@@ -91,7 +91,7 @@ Waiting times depend on your machine (starting a container takes about a second 
 
 - **Linux and WSL2, Docker Desktop, Codespace:** the same lines. In docker mode Terraform reaches the state server at `host.docker.internal`; with a local binary it uses `127.0.0.1`. The toolkit picks the right one.
 - `force-unlock` prints its text with colour codes unless you pass `-no-color`; the recording strips them.
-- The toolkit's teaching server does not compare the ID you give `force-unlock` with the ID of the lock: a wrong ID also unlocks. A real server (or HCP Terraform) may refuse. Always copy the ID from the error.
+- With the `http` backend, Terraform does not send the ID you give `force-unlock`: it sends its own, empty lock record with the UNLOCK request, so a wrong ID also unlocks, on this server and any other http server. The S3 backend compares the ID and refuses a wrong one (`lock ID '...' does not match the existing lock ID '...'` in Terraform's source). Always copy the ID from the error.
 - The `Who:` line shows `root@<container id>` here because Terraform runs in a container; on your own binary it shows your user and host.
 
 ## Stuck?
